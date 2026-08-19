@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
+<title>SPATIAL // TAP UI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;900&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#03060c; --bg2:#070d18;
+    --cyan:#4beeff; --cyan-dim:rgba(75,238,255,.35);
+    --violet:#8b6bff; --ice:#eaf6ff;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none;}
+  html,body{margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden;
+    font-family:'Rajdhani',sans-serif; touch-action:none;}
+
+  /* ---------- start screen ---------- */
+  #startScreen{
+    position:fixed; inset:0; z-index:20; display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(ellipse at center, var(--bg2) 0%, var(--bg) 70%);
+  }
+  #startScreen.hidden{display:none;}
+  .card{
+    width:min(480px,88vw); padding:36px 30px; text-align:center;
+    border:1px solid var(--cyan-dim); border-radius:18px;
+    background:linear-gradient(180deg, rgba(75,238,255,.06), rgba(139,107,255,.04));
+    box-shadow:0 0 60px rgba(75,238,255,.12), inset 0 0 40px rgba(75,238,255,.04);
+  }
+  .eyebrow{font-family:'Orbitron',sans-serif; font-size:11px; letter-spacing:.35em; color:var(--violet);
+    margin-bottom:10px; text-shadow:0 0 12px rgba(139,107,255,.6);}
+  h1{font-family:'Orbitron',sans-serif; font-weight:900; font-size:26px; color:var(--ice);
+    margin:0 0 14px; letter-spacing:.04em; text-shadow:0 0 18px rgba(75,238,255,.55);}
+  .card p{color:#a9c3d4; font-size:15px; line-height:1.5; margin:0 0 22px; font-weight:500;}
+  .card ul{list-style:none; padding:0; margin:0 0 26px; text-align:left; font-size:14px; color:#8fb3c7;}
+  .card li{margin:6px 0; padding-left:22px; position:relative;}
+  .card li::before{content:"◆"; color:var(--cyan); position:absolute; left:0; font-size:9px; top:5px;}
+  #enterBtn{
+    font-family:'Orbitron',sans-serif; font-weight:700; letter-spacing:.12em; font-size:14px;
+    color:#02141a; background:linear-gradient(135deg, var(--cyan), var(--violet));
+    border:none; padding:16px 36px; border-radius:999px; cursor:pointer;
+    box-shadow:0 0 30px rgba(75,238,255,.5); width:100%;
+  }
+  #enterBtn:active{transform:scale(.97);}
+  #startErr{color:#ff8a8a; font-size:12.5px; margin-top:14px; min-height:16px;}
+
+  /* ---------- stereo stage ---------- */
+  #stage{position:fixed; inset:0; display:flex; z-index:5;}
+  #stage.hidden{display:none;}
+  canvas.eye{width:50%; height:100%; display:block; background:#000;
+    box-shadow:inset 0 0 90px 20px rgba(0,0,0,.85);}
+  #bridge{position:fixed; top:0; bottom:0; left:50%; width:6px; margin-left:-3px;
+    background:#000; z-index:6; box-shadow:0 0 14px 4px rgba(0,0,0,.9);}
+  #stage::after{
+    content:""; position:fixed; inset:0; pointer-events:none; z-index:7; opacity:.05;
+    background:repeating-linear-gradient(0deg, #fff 0px, #fff 1px, transparent 1px, transparent 3px);
+  }
+  #exitBtn{
+    position:fixed; top:10px; right:10px; z-index:9; font-family:'Orbitron';
+    font-size:10px; letter-spacing:.1em; color:var(--cyan); background:rgba(0,0,0,.5);
+    border:1px solid var(--cyan-dim); border-radius:8px; padding:6px 10px;
+  }
+</style>
+</head>
+<body>
+
+  <div id="startScreen">
+    <div class="card">
+      <div class="eyebrow">SPATIAL OS · PASSTHROUGH</div>
+      <h1>TAP TO SUMMON</h1>
+      <p>Rear camera + hand tracking. Wijs met je vinger naar een tafel of vlak oppervlak en tik — er verschijnt een holografisch menu op dat punt.</p>
+      <ul>
+        <li>Kies <b>Keyboard</b> voor een virtueel toetsenbord</li>
+        <li>Kies <b>360°</b> voor de spatial tab-dock</li>
+        <li>Telefoon in de VR-headset na het starten</li>
+      </ul>
+      <button id="enterBtn">ENTER VR</button>
+      <div id="startErr"></div>
+    </div>
+  </div>
+
+  <video id="cam" playsinline autoplay muted style="display:none"></video>
+  <canvas id="work" style="display:none"></canvas>
+
+  <div id="stage" class="hidden">
+    <canvas id="eyeL" class="eye"></canvas>
+    <canvas id="eyeR" class="eye"></canvas>
+  </div>
+  <div id="bridge" style="display:none"></div>
+  <button id="exitBtn" style="display:none">✕ EXIT</button>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+(() => {
+  "use strict";
+
+  /* ============ CONFIG — tune hier ============ */
+  const CONFIG = {
+    tapDepthDelta: 0.028,   // hoeveel de vingertop "dichterbij" moet komen om als tik te tellen
+    tapBufferLen: 6,        // aantal frames in het venster
+    tapCooldownMs: 650,     // minimale tijd tussen twee tikken
+    reticleColor: "#4beeff",
+    menuColor: "#4beeff",
+    accentColor: "#8b6bff",
+  };
+
+  /* ============ DOM ============ */
+  const startScreen = document.getElementById("startScreen");
+  const enterBtn = document.getElementById("enterBtn");
+  const startErr = document.getElementById("startErr");
+  const video = document.getElementById("cam");
+  const work = document.getElementById("work");
+  const wctx = work.getContext("2d");
+  const stage = document.getElementById("stage");
+  const eyeL = document.getElementById("eyeL");
+  const eyeR = document.getElementById("eyeR");
+  const bridge = document.getElementById("bridge");
+  const exitBtn = document.getElementById("exitBtn");
+  const lctx = eyeL.getContext("2d");
+  const rctx = eyeR.getContext("2d");
+
+  work.width = 960; work.height = 540;
+
+  /* ============ STATE ============ */
+  const state = {
+    mode: "idle",              // idle | menu | keyboard | grid
+    anchor: { x: 480, y: 270 }, // waar het menu is "geplakt"
+    lastTapAt: 0,
+    ripples: [],                // visuele tik-feedback
+    handVisible: false,
+    fingerPx: { x: 480, y: 270 },
+    zBuf: [],
+    typed: "",
+    activeTab: -1,
+  };
+
+  const TABS = [
+    { key: "term", label: "TERMINAL", icon: "▍" },
+    { key: "browser", label: "BROWSER", icon: "◎" },
+    { key: "music", label: "MUSIC", icon: "♫" },
+    { key: "files", label: "FILES", icon: "▦" },
+    { key: "code", label: "CODE", icon: "⌘" },
+    { key: "settings", label: "SETTINGS", icon: "⚙" },
+  ];
+
+  const ROWS = ["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+
+  /* ============ helpers: drawing ============ */
+  function rr(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function glowText(ctx, txt, x, y, { font, color, glow = 14, align = "center" }) {
+    ctx.save();
+    ctx.font = font; ctx.textAlign = align; ctx.textBaseline = "middle";
+    ctx.shadowColor = color; ctx.shadowBlur = glow;
+    ctx.fillStyle = color; ctx.fillText(txt, x, y);
+    ctx.restore();
+  }
+  function glassPanel(ctx, x, y, w, h, r, glow) {
+    ctx.save();
+    ctx.shadowColor = CONFIG.menuColor; ctx.shadowBlur = glow;
+    rr(ctx, x, y, w, h, r);
+    ctx.fillStyle = "rgba(6,16,26,.55)";
+    ctx.fill();
+    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = "rgba(75,238,255,.6)";
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /* ============ layout: hit-testable nodes (single source of truth) ============ */
+  function clampAnchor(x, y) {
+    const m = 150;
+    return {
+      x: Math.max(m, Math.min(work.width - m, x)),
+      y: Math.max(m, Math.min(work.height - m, y)),
+    };
+  }
+
+  function menuNodes() {
+    const { x, y } = state.anchor;
+    return [
+      { id: "opt-keyboard", shape: "circle", x: x - 100, y: y, r: 52, label: "KEYBOARD", icon: "⌨" },
+      { id: "opt-360", shape: "circle", x: x + 100, y: y, r: 52, label: "360°", icon: "⬡" },
+    ];
+  }
+
+  function keyboardNodes() {
+    const nodes = [];
+    const kw = 62, kh = 46, gap = 8;
+    const panelW = 10 * kw + 9 * gap + 40;
+    const panelX = work.width / 2 - panelW / 2;
+    const topY = work.height - 300;
+    ROWS.forEach((row, ri) => {
+      const rowW = row.length * kw + (row.length - 1) * gap;
+      const startX = work.width / 2 - rowW / 2;
+      [...row].forEach((ch, ci) => {
+        nodes.push({
+          id: "key-" + ch, shape: "rect",
+          x: startX + ci * (kw + gap) + kw / 2,
+          y: topY + ri * (kh + gap) + kh / 2,
+          w: kw, h: kh, label: ch,
+        });
+      });
+    });
+    const barY = topY + 3 * (kh + gap) + kh / 2;
+    nodes.push({ id: "key-space", shape: "rect", x: work.width / 2, y: barY, w: 320, h: kh, label: "SPACE" });
+    nodes.push({ id: "key-back", shape: "rect", x: work.width / 2 - 260, y: barY, w: 110, h: kh, label: "⌫" });
+    nodes.push({ id: "key-enter", shape: "rect", x: work.width / 2 + 260, y: barY, w: 110, h: kh, label: "↵" });
+    nodes.push({ id: "close", shape: "circle", x: panelX + panelW - 10, y: topY - 46, r: 22, label: "✕" });
+    nodes._panel = { x: panelX, y: topY - 90, w: panelW, h: (topY - (topY-90)) + 4*(kh+gap) + 40 };
+    return nodes;
+  }
+
+  function gridNodes() {
+    const { x, y } = state.anchor;
+    const nodes = [];
+    const R = 190;
+    TABS.forEach((t, i) => {
+      const angle = Math.PI * (0.15 + (i / (TABS.length - 1)) * 0.7) + Math.PI; // arc boven anchor
+      nodes.push({
+        id: "tab-" + i, shape: "circle",
+        x: x + Math.cos(angle) * R, y: y + Math.sin(angle) * R * 0.65,
+        r: 46, label: t.label, icon: t.icon,
+      });
+    });
+    nodes.push({ id: "close", shape: "circle", x: x, y: y, r: 30, label: "✕" });
+    return nodes;
+  }
+
+  function currentNodes() {
+    if (state.mode === "menu") return menuNodes();
+    if (state.mode === "keyboard") return keyboardNodes();
+    if (state.mode === "grid") return gridNodes();
+    return [];
+  }
+
+  function hitTest(px, py) {
+    const nodes = currentNodes();
+    for (const n of nodes) {
+      if (n.shape === "circle") {
+        if (Math.hypot(px - n.x, py - n.y) <= n.r) return n;
+      } else {
+        if (Math.abs(px - n.x) <= n.w / 2 && Math.abs(py - n.y) <= n.h / 2) return n;
+      }
+    }
+    return null;
+  }
+
+  /* ============ tap handling ============ */
+  function handleTap(px, py) {
+    const now = performance.now();
+    if (now - state.lastTapAt < CONFIG.tapCooldownMs) return;
+    state.lastTapAt = now;
+    state.ripples.push({ x: px, y: py, t0: now });
+
+    if (state.mode === "idle") {
+      state.anchor = clampAnchor(px, py);
+      state.mode = "menu";
+      return;
+    }
+
+    const hit = hitTest(px, py);
+    if (state.mode === "menu") {
+      if (hit?.id === "opt-keyboard") { state.mode = "keyboard"; state.typed = ""; }
+      else if (hit?.id === "opt-360") { state.mode = "grid"; state.activeTab = -1; }
+      else state.mode = "idle";
+      return;
+    }
+    if (state.mode === "keyboard") {
+      if (!hit) return;
+      if (hit.id === "close") { state.mode = "idle"; return; }
+      if (hit.id === "key-space") state.typed += " ";
+      else if (hit.id === "key-back") state.typed = state.typed.slice(0, -1);
+      else if (hit.id === "key-enter") state.typed += "\n";
+      else if (hit.id.startsWith("key-")) state.typed += hit.id.slice(4);
+      return;
+    }
+    if (state.mode === "grid") {
+      if (!hit) return;
+      if (hit.id === "close") { state.mode = "idle"; return; }
+      if (hit.id.startsWith("tab-")) state.activeTab = parseInt(hit.id.slice(4), 10);
+      return;
+    }
+  }
+
+  /* touch fallback — handig om te testen zonder headset op */
+  function screenToWork(clientX, clientY, rect) {
+    return {
+      x: ((clientX - rect.left) / rect.width) * work.width,
+      y: ((clientY - rect.top) / rect.height) * work.height,
+    };
+  }
+  [eyeL, eyeR].forEach((cv) => {
+    cv.addEventListener("pointerdown", (e) => {
+      const rect = cv.getBoundingClientRect();
+      const p = screenToWork(e.clientX, e.clientY, rect);
+      handleTap(p.x, p.y);
+    });
+  });
+
+  /* ============ MediaPipe Hands ============ */
+  const hands = new Hands({
+    locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`,
+  });
+  hands.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 0,
+    minDetectionConfidence: 0.7,
+    minTrackingConfidence: 0.6,
+  });
+  hands.onResults(onResults);
+
+  function onResults(results) {
+    // 1) camera frame op work canvas
+    wctx.clearRect(0, 0, work.width, work.height);
+    wctx.drawImage(video, 0, 0, work.width, work.height);
+
+    const lm = results.multiHandLandmarks?.[0];
+    state.handVisible = !!lm;
+
+    if (lm) {
+      const tip = lm[8]; // index vingertop
+      state.fingerPx = { x: tip.x * work.width, y: tip.y * work.height };
+
+      state.zBuf.push(tip.z);
+      if (state.zBuf.length > CONFIG.tapBufferLen) state.zBuf.shift();
+      if (state.zBuf.length === CONFIG.tapBufferLen) {
+        const delta = state.zBuf[0] - state.zBuf[state.zBuf.length - 1]; // positief = dichterbij gekomen
+        const mid = state.zBuf[Math.floor(state.zBuf.length / 2)];
+        const isRebound = mid <= state.zBuf[state.zBuf.length - 1]; // gestopt/terugveren
+        if (delta > CONFIG.tapDepthDelta && isRebound) {
+          handleTap(state.fingerPx.x, state.fingerPx.y);
+          state.zBuf = [];
+        }
+      }
+    } else {
+      state.zBuf = [];
+    }
+
+    drawHUD();
+    composite();
+  }
+
+  /* ============ HUD drawing ============ */
+  function drawCorners() {
+    const m = 22, len = 34;
+    wctx.save();
+    wctx.strokeStyle = "rgba(75,238,255,.55)";
+    wctx.lineWidth = 2;
+    wctx.shadowColor = "#4beeff"; wctx.shadowBlur = 8;
+    const corners = [
+      [m, m, len, 0, 0, len], [work.width - m, m, -len, 0, 0, len],
+      [m, work.height - m, len, 0, 0, -len], [work.width - m, work.height - m, -len, 0, 0, -len],
+    ];
+    corners.forEach(([x, y, dx1, dy1, dx2, dy2]) => {
+      wctx.beginPath();
+      wctx.moveTo(x + dx1, y + dy1); wctx.lineTo(x, y); wctx.lineTo(x + dx2, y + dy2);
+      wctx.stroke();
+    });
+    wctx.restore();
+  }
+
+  function drawTopBar() {
+    glowText(wctx, "SPATIAL OS", work.width / 2, 26, { font: "700 15px Orbitron", color: "#eaf6ff", glow: 10 });
+    const dotColor = state.handVisible ? "#4beeff" : "#5a6b78";
+    wctx.save();
+    wctx.fillStyle = dotColor; wctx.shadowColor = dotColor; wctx.shadowBlur = 8;
+    wctx.beginPath(); wctx.arc(work.width / 2 - 96, 26, 5, 0, 7); wctx.fill();
+    wctx.restore();
+    glowText(wctx, state.handVisible ? "TRACKING" : "NO HAND", work.width / 2 - 78, 26,
+      { font: "600 11px Orbitron", color: "#7fb8c9", glow: 0, align: "left" });
+    glowText(wctx, state.mode.toUpperCase(), work.width / 2, 46,
+      { font: "500 11px Rajdhani", color: "#5f88a0", glow: 0 });
+  }
+
+  function drawReticle() {
+    if (!state.handVisible) return;
+    const { x, y } = state.fingerPx;
+    const t = performance.now() / 300;
+    const pulse = 10 + Math.sin(t) * 3;
+    wctx.save();
+    wctx.strokeStyle = CONFIG.reticleColor; wctx.shadowColor = CONFIG.reticleColor;
+    wctx.shadowBlur = 12; wctx.lineWidth = 2;
+    wctx.beginPath(); wctx.arc(x, y, pulse, 0, 7); wctx.stroke();
+    wctx.beginPath(); wctx.arc(x, y, 2.5, 0, 7); wctx.fillStyle = CONFIG.reticleColor; wctx.fill();
+    wctx.restore();
+    if (state.mode === "idle") {
+      glowText(wctx, "TIK EEN VLAK OPPERVLAK", x, y + 34,
+        { font: "600 12px Orbitron", color: "#9fdcec", glow: 6 });
+    }
+  }
+
+  function drawRipples() {
+    const now = performance.now();
+    state.ripples = state.ripples.filter((r) => now - r.t0 < 550);
+    state.ripples.forEach((r) => {
+      const p = (now - r.t0) / 550;
+      wctx.save();
+      wctx.globalAlpha = 1 - p;
+      wctx.strokeStyle = CONFIG.accentColor; wctx.lineWidth = 2;
+      wctx.shadowColor = CONFIG.accentColor; wctx.shadowBlur = 10;
+      wctx.beginPath(); wctx.arc(r.x, r.y, 8 + p * 46, 0, 7); wctx.stroke();
+      wctx.restore();
+    });
+  }
+
+  function drawMenu() {
+    const { x, y } = state.anchor;
+    const t = performance.now() / 1000;
+    // radar ring
+    wctx.save();
+    wctx.translate(x, y); wctx.rotate(t * 0.8);
+    wctx.strokeStyle = "rgba(139,107,255,.45)"; wctx.setLineDash([4, 8]); wctx.lineWidth = 1.5;
+    wctx.beginPath(); wctx.arc(0, 0, 138, 0, 7); wctx.stroke();
+    wctx.restore();
+
+    menuNodes().forEach((n) => {
+      glassPanel(wctx, n.x - n.r, n.y - n.r, n.r * 2, n.r * 2, n.r, 16);
+      glowText(wctx, n.icon, n.x, n.y - 14, { font: "26px sans-serif", color: CONFIG.menuColor, glow: 10 });
+      glowText(wctx, n.label, n.x, n.y + 24, { font: "700 12px Orbitron", color: "#eaf6ff", glow: 4 });
+    });
+    // connector line
+    wctx.save();
+    wctx.strokeStyle = "rgba(75,238,255,.3)"; wctx.lineWidth = 1;
+    wctx.beginPath(); wctx.moveTo(x - 48, y); wctx.lineTo(x + 48, y); wctx.stroke();
+    wctx.restore();
+  }
+
+  function drawKeyboard() {
+    const nodes = keyboardNodes();
+    const p = nodes._panel;
+    glassPanel(wctx, p.x, p.y, p.w, p.h, 16, 20);
+
+    // typed-text screen
+    glowText(wctx, (state.typed || "…") + "▌", p.x + p.w / 2, p.y + 26,
+      { font: "600 15px Rajdhani", color: "#eaf6ff", glow: 4 });
+
+    nodes.forEach((n) => {
+      if (n.id === "close") {
+        wctx.save();
+        wctx.strokeStyle = "rgba(255,255,255,.5)"; wctx.beginPath();
+        wctx.arc(n.x, n.y, n.r, 0, 7); wctx.stroke(); wctx.restore();
+        glowText(wctx, "✕", n.x, n.y, { font: "16px Orbitron", color: "#eaf6ff", glow: 4 });
+        return;
+      }
+      const isAccent = ["key-space", "key-back", "key-enter"].includes(n.id);
+      wctx.save();
+      wctx.shadowColor = isAccent ? CONFIG.accentColor : CONFIG.menuColor;
+      wctx.shadowBlur = 10;
+      rr(wctx, n.x - n.w / 2, n.y - n.h / 2, n.w, n.h, 8);
+      wctx.fillStyle = isAccent ? "rgba(139,107,255,.18)" : "rgba(75,238,255,.10)";
+      wctx.fill();
+      wctx.strokeStyle = isAccent ? "rgba(139,107,255,.7)" : "rgba(75,238,255,.5)";
+      wctx.lineWidth = 1.2; wctx.stroke();
+      wctx.restore();
+      glowText(wctx, n.label.toUpperCase(), n.x, n.y, { font: "600 15px Rajdhani", color: "#eaf6ff", glow: 3 });
+    });
+  }
+
+  function drawGrid() {
+    const { x, y } = state.anchor;
+    const t = performance.now() / 1000;
+    wctx.save();
+    wctx.translate(x, y); wctx.rotate(-t * 0.4);
+    wctx.strokeStyle = "rgba(75,238,255,.25)"; wctx.setLineDash([3, 7]);
+    wctx.beginPath(); wctx.arc(0, 0, 195, 0, 7); wctx.stroke();
+    wctx.restore();
+
+    glowText(wctx, "360°", x, y - 8, { font: "900 20px Orbitron", color: "#eaf6ff", glow: 10 });
+
+    const nodes = gridNodes();
+    nodes.forEach((n) => {
+      if (n.id === "close") {
+        wctx.save(); wctx.strokeStyle = "rgba(255,255,255,.5)"; wctx.beginPath();
+        wctx.arc(n.x, n.y, n.r, 0, 7); wctx.stroke(); wctx.restore();
+        glowText(wctx, "✕", n.x, n.y, { font: "14px Orbitron", color: "#eaf6ff", glow: 4 });
+        return;
+      }
+      const idx = parseInt(n.id.slice(4), 10);
+      const active = state.activeTab === idx;
+      wctx.save();
+      wctx.strokeStyle = active ? "rgba(139,107,255,.4)" : "rgba(75,238,255,.28)";
+      wctx.lineWidth = 1;
+      wctx.beginPath(); wctx.moveTo(x, y); wctx.lineTo(n.x, n.y); wctx.stroke();
+      wctx.restore();
+
+      glassPanel(wctx, n.x - n.r, n.y - n.r, n.r * 2, n.r * 2, n.r, active ? 22 : 12);
+      glowText(wctx, TABS[idx].icon, n.x, n.y - 12,
+        { font: "22px sans-serif", color: active ? CONFIG.accentColor : CONFIG.menuColor, glow: 8 });
+      glowText(wctx, TABS[idx].label, n.x, n.y + 22,
+        { font: "700 10px Orbitron", color: "#eaf6ff", glow: 3 });
+    });
+  }
+
+  function drawHUD() {
+    drawCorners();
+    drawTopBar();
+    if (state.mode === "menu") drawMenu();
+    else if (state.mode === "keyboard") drawKeyboard();
+    else if (state.mode === "grid") drawGrid();
+    drawReticle();
+    drawRipples();
+  }
+
+  function composite() {
+    lctx.drawImage(work, 0, 0, eyeL.width, eyeL.height);
+    rctx.drawImage(work, 0, 0, eyeR.width, eyeR.height);
+  }
+
+  /* ============ boot ============ */
+  async function frameLoop() {
+    if (video.readyState >= 2) { await hands.send({ image: video }); }
+    requestAnimationFrame(frameLoop);
+  }
+
+  function sizeCanvases() {
+    const w = Math.floor(window.innerWidth / 2), h = window.innerHeight;
+    [eyeL, eyeR].forEach((c) => { c.width = w; c.height = h; });
+  }
+  window.addEventListener("resize", sizeCanvases);
+
+  async function start() {
+    startErr.textContent = "";
+    enterBtn.disabled = true; enterBtn.textContent = "STARTING…";
+    try {
+      if (typeof DeviceMotionEvent !== "undefined" && DeviceMotionEvent.requestPermission) {
+        try { await DeviceMotionEvent.requestPermission(); } catch (_) {}
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await video.play();
+
+      sizeCanvases();
+      startScreen.classList.add("hidden");
+      stage.classList.remove("hidden");
+      bridge.style.display = "block";
+      exitBtn.style.display = "block";
+
+      const el = document.documentElement;
+      if (el.requestFullscreen) { try { await el.requestFullscreen(); } catch (_) {} }
+      if (screen.orientation?.lock) { try { await screen.orientation.lock("landscape"); } catch (_) {} }
+
+      requestAnimationFrame(frameLoop);
+    } catch (err) {
+      startErr.textContent = "Kon camera niet starten: " + err.message;
+      enterBtn.disabled = false; enterBtn.textContent = "ENTER VR";
+    }
+  }
+
+  enterBtn.addEventListener("click", start);
+  exitBtn.addEventListener("click", () => location.reload());
+})();
+</script>
+</body>
+</html>
